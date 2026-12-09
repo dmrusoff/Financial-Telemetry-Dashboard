@@ -1,16 +1,4 @@
-import { Configuration, PlaidApi, PlaidEnvironments } from 'plaid';
-
-const configuration = new Configuration({
-    basePath: PlaidEnvironments[process.env.PLAID_ENV || 'sandbox'],
-    baseOptions: {
-        headers: {
-            'PLAID-CLIENT-ID': process.env.PLAID_CLIENT_ID,
-            'PLAID-SECRET': process.env.PLAID_SECRET,
-        },
-    },
-});
-
-const client = new PlaidApi(configuration);
+import { getNewConnectionsClient } from './_client.js';
 
 export default async function handler(req, res) {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -28,7 +16,7 @@ export default async function handler(req, res) {
     const { public_token } = req.body;
 
     try {
-        const response = await client.itemPublicTokenExchange({
+        const response = await getNewConnectionsClient().itemPublicTokenExchange({
             public_token,
         });
         res.status(200).json(response.data);
