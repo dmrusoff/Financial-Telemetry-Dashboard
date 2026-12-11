@@ -5,3 +5,7 @@ dist
 !.env.example
 .DS_Store
 *.tsbuildinfo
+agensi-package/*
+!agensi-package/media/
+agensi-package/media/*
+!agensi-package/media/logo-512x512.png

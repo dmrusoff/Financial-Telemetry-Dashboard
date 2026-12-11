@@ -18,6 +18,15 @@ import {
     findPaymentRecord,
 } from '../lib/paymentCycles';
 import {
+    IncomeScheduleConfig,
+    INCOME_SCHEDULE_META_KEY,
+    PAYCHECK_FREQUENCY_OPTIONS,
+    SOCIAL_SECURITY_SCHEDULE_OPTIONS,
+    getDefaultIncomeScheduleFromEnv,
+    normalizeIncomeScheduleConfig,
+    saveIncomeScheduleConfig,
+} from '../lib/incomeSchedules';
+import {
     PlaidLink,
     SyncPlaidBalances,
     ManagePlaidConnections,
@@ -184,6 +193,9 @@ const Admin = () => {
     const [savingId, setSavingId] = useState<string | null>(null);
     const [plaidSyncConfig, setPlaidSyncConfig] = useState<PlaidSyncConfig>(DEFAULT_PLAID_SYNC_CONFIG);
     const [configSaving, setConfigSaving] = useState(false);
+    const [incomeScheduleConfig, setIncomeScheduleConfig] = useState<IncomeScheduleConfig>(() => getDefaultIncomeScheduleFromEnv());
+    const [incomeScheduleSaving, setIncomeScheduleSaving] = useState(false);
+    const [incomeScheduleSaved, setIncomeScheduleSaved] = useState(false);
     const [paymentRecords, setPaymentRecords] = useState<PaymentRecord[]>([]);
     const [paymentRecordsAvailable, setPaymentRecordsAvailable] = useState(false);
     const [showHistoryModal, setShowHistoryModal] = useState(false);
@@ -338,6 +350,7 @@ const Admin = () => {
             const mappingMeta = (metaRows || []).find((r: any) => r.key === 'checking_bill_mappings');
             const configMeta = (metaRows || []).find((r: any) => r.key === 'plaid_sync_config');
             const paymentModesMeta = (metaRows || []).find((r: any) => r.key === 'credit_card_payment_modes');
+            const incomeScheduleMeta = (metaRows || []).find((r: any) => r.key === INCOME_SCHEDULE_META_KEY);
 
             let billMappings: Record<string, string> = {};
             if (mappingMeta?.value) {
@@ -400,6 +413,25 @@ const Admin = () => {
             if (bankingData) setBankingAccounts(bankingData);
             if (investmentsData) setInvestments(investmentsData);
             if (incomeData) setIncome(incomeData);
+
+            const envIncomeDefaults = getDefaultIncomeScheduleFromEnv();
+            if (incomeScheduleMeta?.value) {
+                try {
+                    const parsedIncomeSchedule = JSON.parse(incomeScheduleMeta.value);
+                    setIncomeScheduleConfig(normalizeIncomeScheduleConfig(parsedIncomeSchedule, envIncomeDefaults));
+                } catch {
+                    setIncomeScheduleConfig(envIncomeDefaults);
+                }
+            } else {
+                const hasLegacySSRow = Boolean(
+                    (incomeData || []).some((i: any) => String(i.name || '').toLowerCase().includes('social security') && Number(i.amount) > 0)
+                );
+                if (!import.meta.env.VITE_SOCIAL_SECURITY_SCHEDULE && hasLegacySSRow) {
+                    setIncomeScheduleConfig({ ...envIncomeDefaults, socialSecuritySchedule: 'fourth_wednesday' });
+                } else {
+                    setIncomeScheduleConfig(envIncomeDefaults);
+                }
+            }
         } catch (error) {
             console.error('Error fetching data:', error);
         } finally {
@@ -429,6 +461,26 @@ const Admin = () => {
             console.error('Error updating Plaid sync config:', error);
         } finally {
             setConfigSaving(false);
+        }
+    };
+
+    const handleUpdateIncomeSchedule = async (partial: Partial<IncomeScheduleConfig>) => {
+        const nextConfig = normalizeIncomeScheduleConfig({
+            ...incomeScheduleConfig,
+            ...partial,
+        });
+        setIncomeScheduleConfig(nextConfig);
+        setIncomeScheduleSaving(true);
+        setIncomeScheduleSaved(false);
+        try {
+            const { data: { user } } = await supabase.auth.getUser();
+            await saveIncomeScheduleConfig(supabase, nextConfig, user?.id);
+            setIncomeScheduleSaved(true);
+            setTimeout(() => setIncomeScheduleSaved(false), 2000);
+        } catch (error) {
+            console.error('Error updating income schedule config:', error);
+        } finally {
+            setIncomeScheduleSaving(false);
         }
     };
 
@@ -1833,6 +1885,144 @@ const Admin = () => {
                         <button onClick={addNewIncome} className="flex items-center bg-indigo-600/90 hover:bg-indigo-500 text-white px-3 sm:px-5 py-2 sm:py-2.5 rounded-xl text-xs sm:text-sm font-bold tracking-wide transition-all shadow-lg shadow-indigo-500/30">
                             <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 mr-1.5 sm:mr-2" /> Add Income
                         </button>
+                    </div>
+
+                    {/* Paycheck & Benefit Schedule Settings */}
+                    <div className="bg-white/80 dark:bg-slate-800/60 backdrop-blur-xl border border-gray-100 dark:border-slate-700/50 rounded-2xl p-4 sm:p-5 shadow-md mb-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                            <div>
+                                <h3 className="text-sm font-extrabold text-gray-900 dark:text-white tracking-tight">Paycheck &amp; Benefit Schedule</h3>
+                                <p className="text-xs text-gray-500 dark:text-gray-400">Configure how employer paychecks and optional Social Security deposits are projected.</p>
+                            </div>
+                            {incomeScheduleSaving && (
+                                <span className="text-xs font-bold text-indigo-500">Saving...</span>
+                            )}
+                            {!incomeScheduleSaving && incomeScheduleSaved && (
+                                <span className="text-xs font-bold text-emerald-500">Saved</span>
+                            )}
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div>
+                                <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1">
+                                    Paycheck Frequency
+                                </label>
+                                <select
+                                    value={incomeScheduleConfig.paycheckFrequency}
+                                    onChange={(e) => handleUpdateIncomeSchedule({ paycheckFrequency: e.target.value as IncomeScheduleConfig['paycheckFrequency'] })}
+                                    className="w-full px-3 py-2 text-xs sm:text-sm font-medium border border-gray-200 dark:border-white/10 rounded-xl bg-white dark:bg-slate-900/80 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                                >
+                                    {PAYCHECK_FREQUENCY_OPTIONS.map((opt) => (
+                                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            {(incomeScheduleConfig.paycheckFrequency === 'biweekly' || incomeScheduleConfig.paycheckFrequency === 'weekly') && (
+                                <div>
+                                    <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1">
+                                        Anchor Payday Date
+                                    </label>
+                                    <input
+                                        type="date"
+                                        value={incomeScheduleConfig.paycheckReferenceDate}
+                                        onChange={(e) => handleUpdateIncomeSchedule({ paycheckReferenceDate: e.target.value })}
+                                        className="w-full px-3 py-2 text-xs sm:text-sm font-mono font-medium border border-gray-200 dark:border-white/10 rounded-xl bg-white dark:bg-slate-900/80 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                                    />
+                                </div>
+                            )}
+
+                            {incomeScheduleConfig.paycheckFrequency === 'monthly' && (
+                                <div>
+                                    <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1">
+                                        Pay Day of Month (1–31; 31 = Last Day)
+                                    </label>
+                                    <input
+                                        type="number"
+                                        min={1}
+                                        max={31}
+                                        value={incomeScheduleConfig.paycheckMonthlyDay}
+                                        onChange={(e) => handleUpdateIncomeSchedule({ paycheckMonthlyDay: Number.parseInt(e.target.value, 10) || 1 })}
+                                        className="w-full px-3 py-2 text-xs sm:text-sm font-mono font-medium border border-gray-200 dark:border-white/10 rounded-xl bg-white dark:bg-slate-900/80 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                                    />
+                                </div>
+                            )}
+
+                            {incomeScheduleConfig.paycheckFrequency === 'semimonthly_custom' && (
+                                <div>
+                                    <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1">
+                                        Two Pay Days (1–31; 31 = Last Day)
+                                    </label>
+                                    <div className="flex gap-2">
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            max={31}
+                                            value={incomeScheduleConfig.paycheckSemiMonthlyDays[0]}
+                                            onChange={(e) => handleUpdateIncomeSchedule({
+                                                paycheckSemiMonthlyDays: [
+                                                    Number.parseInt(e.target.value, 10) || 1,
+                                                    incomeScheduleConfig.paycheckSemiMonthlyDays[1],
+                                                ],
+                                            })}
+                                            className="w-1/2 px-3 py-2 text-xs sm:text-sm font-mono font-medium border border-gray-200 dark:border-white/10 rounded-xl bg-white dark:bg-slate-900/80 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                                        />
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            max={31}
+                                            value={incomeScheduleConfig.paycheckSemiMonthlyDays[1]}
+                                            onChange={(e) => handleUpdateIncomeSchedule({
+                                                paycheckSemiMonthlyDays: [
+                                                    incomeScheduleConfig.paycheckSemiMonthlyDays[0],
+                                                    Number.parseInt(e.target.value, 10) || 15,
+                                                ],
+                                            })}
+                                            className="w-1/2 px-3 py-2 text-xs sm:text-sm font-mono font-medium border border-gray-200 dark:border-white/10 rounded-xl bg-white dark:bg-slate-900/80 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                                        />
+                                    </div>
+                                </div>
+                            )}
+
+                            {(incomeScheduleConfig.paycheckFrequency === 'semimonthly_1_15' ||
+                                incomeScheduleConfig.paycheckFrequency === 'semimonthly_15_last' ||
+                                incomeScheduleConfig.paycheckFrequency === 'semimonthly_custom' ||
+                                incomeScheduleConfig.paycheckFrequency === 'monthly') && (
+                                <div className="flex items-end pb-1.5">
+                                    <label className="inline-flex items-center gap-2 text-xs font-medium text-gray-700 dark:text-gray-300 cursor-pointer select-none">
+                                        <input
+                                            type="checkbox"
+                                            checked={incomeScheduleConfig.adjustWeekendToFriday}
+                                            onChange={(e) => handleUpdateIncomeSchedule({ adjustWeekendToFriday: e.target.checked })}
+                                            className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                                        />
+                                        Shift weekend paydays to Friday
+                                    </label>
+                                </div>
+                            )}
+
+                            {incomeScheduleConfig.paycheckFrequency === 'none' && (
+                                <div className="flex items-end pb-2">
+                                    <span className="text-xs text-gray-500 dark:text-gray-400">
+                                        No recurring employer paychecks will be added to projections.
+                                    </span>
+                                </div>
+                            )}
+
+                            <div>
+                                <label className="block text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1">
+                                    Social Security / SSA Schedule
+                                </label>
+                                <select
+                                    value={incomeScheduleConfig.socialSecuritySchedule}
+                                    onChange={(e) => handleUpdateIncomeSchedule({ socialSecuritySchedule: e.target.value as IncomeScheduleConfig['socialSecuritySchedule'] })}
+                                    className="w-full px-3 py-2 text-xs sm:text-sm font-medium border border-gray-200 dark:border-white/10 rounded-xl bg-white dark:bg-slate-900/80 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                                >
+                                    {SOCIAL_SECURITY_SCHEDULE_OPTIONS.map((opt) => (
+                                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                    ))}
+                                </select>
+                            </div>
+                        </div>
                     </div>
                     <div className="bg-white/80 dark:bg-slate-800/60 backdrop-blur-xl border border-gray-100 dark:border-slate-700/50 rounded-2xl sm:rounded-[2rem] shadow-xl overflow-x-auto mt-4">
                         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={(e) => handleDragEnd(e, income, setIncome, 'income')}>

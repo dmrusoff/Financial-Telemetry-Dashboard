@@ -21,7 +21,7 @@ Designed to give individuals a self-hosted, institutional-grade command center f
 
 ### 3. Interactive Daily Cash-Flow Projections (`src/pages/Dashboard.tsx`)
 - **Daily Projected Balance Chart**: Interactive monotone-cubic SVG projection chart inside the **Expected Balance Breakdown** modal with multi-horizon cards (**Before Friday**, **Before Next Friday**, **Before Friday After Next**), extended **30D**, **2M**, and **Next Month** range toggles, and a **Checking Only** / **Include CC Bills** source filter.
-- **Paycheck & Benefit Modeling**: Automatically projects bi-weekly paychecks (anchored by `VITE_PAYCHECK_REFERENCE_DATE`) and optional Social Security income (4th Wednesday of the month when present in the `income` table), plus trailing-average / current-balance credit card estimates.
+- **Paycheck & Benefit Modeling**: Supports standard employer pay frequencies (**Weekly**, **Bi-weekly**, **Semi-monthly 1st & 15th**, **Semi-monthly 15th & Last Day**, **Semi-monthly Custom**, **Monthly**, or **None**) with optional weekend-to-Friday adjustment, plus optional SSA **Social Security** benefit schedules (**2nd/3rd/4th Wednesday** by birth date, **3rd of Month** pre-May 1997 / SS+SSI, **1st of Month** SSI, or **None** by default), configurable in `/admin` or `.env`. Also includes trailing-average / current-balance credit card estimates.
 - **Accounting-Grade Formatting**: Negative balances render in standard accounting notation `($123.45)` alongside color-coded recency telemetry indicators (*Emerald / Amber / Rose*).
 
 ### 4. Drag-and-Drop Admin Control Center & Monthly Payment History (`src/pages/Admin.tsx`, `src/lib/paymentCycles.ts`)
@@ -62,7 +62,7 @@ Designed to give individuals a self-hosted, institutional-grade command center f
    ```
    Fill in your Supabase and Plaid values:
    - `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_USER_NAME`
-   - `VITE_PAYCHECK_REFERENCE_DATE` *(optional bi-weekly Friday anchor in `YYYY-MM-DD`)*
+   - `VITE_PAYCHECK_FREQUENCY`, `VITE_PAYCHECK_REFERENCE_DATE`, `VITE_SOCIAL_SECURITY_SCHEDULE` *(optional paycheck & Social Security defaults; also configurable in `/admin`)*
    - `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV`
    - `PLAID_CLIENT_ID_2`, `PLAID_SECRET_2`, `PLAID_REDIRECT_URI` *(optional dual-account routing & OAuth redirect)*
    - `SUPABASE_SERVICE_ROLE_KEY` *(required for server-side Vercel Cron `/api/plaid/sync-bills`)*

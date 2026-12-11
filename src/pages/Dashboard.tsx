@@ -3,6 +3,15 @@ import { supabase } from '../lib/supabase';
 import { useIdleTimeout } from '../hooks/useIdleTimeout';
 import { loadPlaidSyncConfig, runScheduledPlaidSync } from '../components/PlaidLink';
 import {
+  IncomeScheduleConfig,
+  getDefaultIncomeScheduleFromEnv,
+  loadIncomeScheduleConfig,
+  getPaycheckDatesInRange,
+  getNextPaycheckDate as getNextScheduledPaycheckDate,
+  getSocialSecurityDatesInRange,
+  getPaycheckFrequencyLabel,
+} from '../lib/incomeSchedules';
+import {
   PaymentRecord,
   isCheckingBillSource,
   toETDateString,
@@ -973,6 +982,7 @@ const Dashboard = () => {
   const [paymentRecords, setPaymentRecords] = useState<PaymentRecord[]>([]);
   const [paymentRecordsAvailable, setPaymentRecordsAvailable] = useState(false);
   const [bankingBalanceMode, setBankingBalanceMode] = useState<'available' | 'current'>('available');
+  const [incomeSchedule, setIncomeSchedule] = useState<IncomeScheduleConfig>(() => getDefaultIncomeScheduleFromEnv());
 
   const formatLastUpdated = (timestamp: string) => {
     const date = new Date(timestamp);
@@ -1126,13 +1136,14 @@ const Dashboard = () => {
 
       try {
         const sixMonthsAgoPrefix = getMonthOffsetPrefix(getCurrentMonthPrefix(), -6);
-        const [{ data: cardsData, error: cardsError }, paymentRecordsRes, syncConfigRes] = await Promise.all([
+        const [{ data: cardsData, error: cardsError }, paymentRecordsRes, syncConfigRes, incomeScheduleRes] = await Promise.all([
           supabase
             .from('credit_cards')
             .select('*')
             .order('sort_order', { ascending: true }),
           fetchPaymentRecordsSafe(supabase, sixMonthsAgoPrefix),
           loadPlaidSyncConfig(supabase).catch(() => null),
+          loadIncomeScheduleConfig(supabase).catch(() => null),
         ]);
 
         if (cardsError) throw cardsError;
@@ -1191,6 +1202,24 @@ const Dashboard = () => {
 
         if (incomeData) {
           setIncome(incomeData);
+        }
+
+        if (incomeScheduleRes) {
+          const hasLegacySSRow = Boolean(
+            incomeData?.some((i: any) => String(i.name || '').toLowerCase().includes('social security') && Number(i.amount) > 0)
+          );
+          if (
+            !incomeScheduleRes.hasSavedConfig &&
+            !import.meta.env.VITE_SOCIAL_SECURITY_SCHEDULE &&
+            hasLegacySSRow
+          ) {
+            setIncomeSchedule({
+              ...incomeScheduleRes.config,
+              socialSecuritySchedule: 'fourth_wednesday',
+            });
+          } else {
+            setIncomeSchedule(incomeScheduleRes.config);
+          }
         }
 
         // Fetch Banking accounts ordered by sort_order, choosing primary checking account
@@ -1477,16 +1506,9 @@ const Dashboard = () => {
   const { sum: billsDueWeek, list: billsDueWeekList } = calculateBillsDueWeek();
 
   const getNextPaycheckDate = () => {
-    const refDate = import.meta.env.VITE_PAYCHECK_REFERENCE_DATE || '2026-01-02';
-    const referenceDate = new Date(`${refDate}T00:00:00`);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-
-    const nextPaycheck = new Date(referenceDate);
-    while (nextPaycheck <= today) {
-      nextPaycheck.setDate(nextPaycheck.getDate() + 14);
-    }
-    return nextPaycheck;
+    return getNextScheduledPaycheckDate(today, incomeSchedule);
   };
 
   const buildDailyBalanceSeries = (
@@ -1554,24 +1576,19 @@ const Dashboard = () => {
 
     if (includePaycheckDeposits) {
       const paycheckInc = income.find(i => i.name.toLowerCase().includes('paycheck'));
-      if (paycheckInc) {
-        const payCursor = new Date(getNextPaycheckDate());
-        payCursor.setHours(0, 0, 0, 0);
-        while (payCursor < cutoff) {
-          if (payCursor > today) {
-            const payDateCopy = new Date(payCursor);
-            expected += paycheckInc.amount;
-            includedPayments.push({
-              type: 'Deposit',
-              name: 'Paycheck',
-              amount: -paycheckInc.amount,
-              dueDate: payDateCopy.toLocaleDateString(),
-              reason: '',
-              sortDate: payDateCopy
-            });
-          }
-          payCursor.setDate(payCursor.getDate() + 14);
-        }
+      if (paycheckInc && Number(paycheckInc.amount) > 0) {
+        const payDates = getPaycheckDatesInRange(today, cutoff, incomeSchedule);
+        payDates.forEach(payDateCopy => {
+          expected += Number(paycheckInc.amount);
+          includedPayments.push({
+            type: 'Deposit',
+            name: paycheckInc.name || 'Paycheck',
+            amount: -Number(paycheckInc.amount),
+            dueDate: payDateCopy.toLocaleDateString(),
+            reason: getPaycheckFrequencyLabel(incomeSchedule.paycheckFrequency),
+            sortDate: payDateCopy
+          });
+        });
       }
     }
 
@@ -1729,39 +1746,22 @@ const Dashboard = () => {
       }
     });
 
-    // Social Security Deposit Logic: 4th Wednesday of the month (only if configured in income table)
-    const getFourthWednesday = (year: number, month: number) => {
-      const date = new Date(year, month, 1);
-      while (date.getDay() !== 3) {
-        date.setDate(date.getDate() + 1);
-      }
-      date.setDate(date.getDate() + 21);
-      return date;
-    };
-
-    const addSocialSecurityDeposit = (targetDate: Date) => {
-      const depositDate = new Date(targetDate);
-      depositDate.setHours(0, 0, 0, 0);
-
-      if (depositDate > today && depositDate < cutoff) {
-        const ssIncome = income.find(i => i.name.toLowerCase().includes('social security'));
-        const amount = ssIncome ? Number(ssIncome.amount) : 0;
-        if (amount <= 0) return;
-
-        expected += amount;
+    // Social Security Deposit Logic (configurable SSA schedule; default 'none')
+    const ssIncome = income.find(i => i.name.toLowerCase().includes('social security'));
+    const ssAmount = ssIncome ? Number(ssIncome.amount) : 0;
+    if (ssAmount > 0 && incomeSchedule.socialSecuritySchedule !== 'none') {
+      const ssDates = getSocialSecurityDatesInRange(today, cutoff, incomeSchedule);
+      ssDates.forEach(depositDate => {
+        expected += ssAmount;
         includedPayments.push({
           type: 'Deposit',
           name: 'Social Security',
-          amount: -amount,
+          amount: -ssAmount,
           dueDate: depositDate.toLocaleDateString(),
           reason: '',
           sortDate: depositDate
         });
-      }
-    };
-
-    for (let m = 0; m <= monthDiff; m++) {
-      addSocialSecurityDeposit(getFourthWednesday(today.getFullYear(), today.getMonth() + m));
+      });
     }
 
     includedPayments.sort((a, b) => (a.sortDate?.getTime() || 0) - (b.sortDate?.getTime() || 0));
@@ -1772,12 +1772,24 @@ const Dashboard = () => {
     return { expected, includedPayments, dailyPoints };
   };
 
+  const nextPaycheckObj = getNextPaycheckDate();
+
   const calculateExpectedBalance = () => {
-    return calculateProjectionWindow(getNextPaycheckDate(), false);
+    if (nextPaycheckObj) {
+      return calculateProjectionWindow(nextPaycheckObj, false);
+    }
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const endOfMonthCutoff = new Date(today.getFullYear(), today.getMonth() + 1, 1);
+    const minHorizonCutoff = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 15);
+    const fallbackCutoff = endOfMonthCutoff > minHorizonCutoff ? endOfMonthCutoff : minHorizonCutoff;
+    return calculateProjectionWindow(fallbackCutoff, false);
   };
 
   const { expected: expectedBalance } = calculateExpectedBalance();
-  const nextPaycheckDate = getNextPaycheckDate().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  const nextPaycheckDate = nextPaycheckObj
+    ? nextPaycheckObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+    : 'Not Scheduled';
 
   const getThisFriday = () => {
     const today = new Date();
@@ -2055,7 +2067,9 @@ const Dashboard = () => {
                 </div>
                 <div>
                   <p className="text-sm font-black text-gray-400 dark:text-gray-500 uppercase tracking-widest">Expected Balance</p>
-                  <p className="text-sm font-bold text-teal-600/70 dark:text-teal-400/70">Before next paycheck</p>
+                  <p className="text-sm font-bold text-teal-600/70 dark:text-teal-400/70">
+                    {nextPaycheckObj ? 'Before next paycheck' : 'Through end of month'}
+                  </p>
                 </div>
               </div>
               <div className="flex items-baseline gap-2 ml-16">
@@ -2074,7 +2088,11 @@ const Dashboard = () => {
                 </div>
                 <div>
                   <p className="text-sm font-black text-gray-400 dark:text-gray-500 uppercase tracking-widest">Next Paycheck</p>
-                  <p className="text-sm font-bold text-indigo-600/70 dark:text-indigo-400/70">Amount: {formatCurrency(paycheckAmount)}</p>
+                  <p className="text-sm font-bold text-indigo-600/70 dark:text-indigo-400/70">
+                    {incomeSchedule.paycheckFrequency === 'none'
+                      ? 'No recurring paycheck'
+                      : `${getPaycheckFrequencyLabel(incomeSchedule.paycheckFrequency)} • ${formatCurrency(paycheckAmount)}`}
+                  </p>
                 </div>
               </div>
               <h3 className="text-3xl font-black text-gray-900 dark:text-white tracking-tight ml-16">
